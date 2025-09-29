@@ -1,0 +1,136 @@
+---
+title: "Solve LP Model Using R"
+output: html_document
+author: "Hayden L"
+date: "2025-09-29"
+---
+
+```{r setup, include=FALSE}
+if (!require(lpSolve)) {
+  install.packages("lpSolve", repos = "https://cloud.r-project.org")
+  library(lpSolve)
+}
+```
+
+## Module 4
+
+Weigelt Corporation production mix LP with equal-percent-utilization constraint. Uses lpSolve to solve a continuous linear program.
+
+```{r}
+# --- Problem data ----------------------------------------------------------
+profit <- c(420, 360, 300)      
+capacity <- c(750, 900, 450)    
+storage  <- c(13000, 12000, 5000) 
+space_per_unit <- c(20, 15, 12) 
+demand <- c(900, 1200, 750)     
+
+# Variable ordering:
+# x11, x12, x13,  x21, x22, x23,  x31, x32, x33,  r
+# where xij = units of size j produced at plant i, r = common utilization fraction
+
+# Number of variables
+n_x <- 9
+n_vars <- n_x + 1  # plus r
+
+# Objective: maximize sum_{i,j} profit_j * x_ij. r has coefficient 0.
+obj <- numeric(n_vars)
+# fill profits for x's by plant blocks
+for (i in 1:3) {
+  obj[((i-1)*3 + 1):((i-1)*3 + 3)] <- profit
+}
+obj[n_vars] <- 0  # r coefficient
+
+# --- Constraints matrix ----------------------------------------------------
+
+# 1-3: plant utilization equalities: sum_j x_ij - capacity_i * r == 0
+# 4-6: storage constraints for each plant: sum_j space_j * x_ij <= storage_i
+# 7-9: demand constraints for each size: sum_i x_ij <= demand_j
+# 10:  r <= 1
+
+const.mat <- matrix(0, nrow = 10, ncol = n_vars)
+
+# 1-3: plant equalities
+for (i in 1:3) {
+  row <- i
+  cols <- ((i-1)*3 + 1):((i-1)*3 + 3)
+  const.mat[row, cols] <- 1
+  const.mat[row, n_vars] <- -capacity[i]  # subtract capacity_i * r
+}
+# 4-6: storage constraints
+for (i in 1:3) {
+  row <- 3 + i
+  cols <- ((i-1)*3 + 1):((i-1)*3 + 3)
+  const.mat[row, cols] <- space_per_unit
+  # r coefficient = 0
+}
+# 7-9: demand constraints (by size)
+# large (j=1)
+const.mat[7, c(1,4,7)] <- 1
+# medium (j=2)
+const.mat[8, c(2,5,8)] <- 1
+# small (j=3)
+const.mat[9, c(3,6,9)] <- 1
+
+# 10: r <= 1
+const.mat[10, n_vars] <- 1
+
+# Constraint directions and right-hand sides
+const.dir <- c("=", "=", "=",   # plant utilization equalities
+               "<=", "<=", "<=", # storage
+               "<=", "<=", "<=", # demand
+               "<=")             # r <= 1
+
+const.rhs <- c(0, 0, 0,
+               storage[1], storage[2], storage[3],
+               demand[1], demand[2], demand[3],
+               1)
+
+# --- Solve LP --------------------------------------------------------------
+# All variables default to non-negative in lpSolve
+solution <- lp(direction = "max",
+               objective.in = obj,
+               const.mat = const.mat,
+               const.dir = const.dir,
+               const.rhs = const.rhs,
+               transpose.constraints = FALSE)
+
+# Check status: 0 = success
+if (solution$status != 0) {
+  stop("LP solver did not find an optimal solution. Status code: ", solution$status)
+}
+
+sol.vec <- solution$solution
+# Extract variables
+x <- matrix(sol.vec[1:9], nrow = 3, byrow = TRUE) # rows: plants, cols: sizes
+colnames(x) <- c("Large", "Medium", "Small")
+rownames(x) <- c("Plant1", "Plant2", "Plant3")
+r_val <- sol.vec[10]
+max_profit <- solution$objval
+
+# --- Output results --------------------------------------------------------
+cat("\nOptimal solution found.\n\n")
+cat(sprintf("Common utilization fraction r = %.6f (i.e. %.2f%% of each plant's excess capacity used)\n\n",
+            r_val, r_val * 100))
+
+cat("Production plan (units per day):\n")
+print(round(x, 6))
+cat("\nRow sums (production per plant) should equal r * capacity:\n")
+print(round(rowSums(x), 6))
+cat("r * capacity by plant:\n")
+print(round(r_val * capacity, 6))
+
+cat("\nColumn sums (total produced of each size) and market demand:\n")
+col_totals <- colSums(x)
+df_demand <- data.frame(Produced = round(col_totals,6), Demand = demand)
+print(df_demand)
+
+cat("\nMaximum daily profit = $", format(round(max_profit,2), big.mark = ","), "\n\n", sep="")
+
+# Extra: summary table
+summary_tab <- cbind(x,
+                     PlantTotal = rowSums(x),
+                     Capacity = capacity,
+                     UtilizationFraction = round(rowSums(x) / capacity, 6))
+cat("Summary by plant:\n")
+print(round(summary_tab, 6))
+```
